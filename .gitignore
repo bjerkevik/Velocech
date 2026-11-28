@@ -1,0 +1,9 @@
+# Build outputs
+*.exe
+*.o
+*.obj
+velocech
+velocech_for_testing
+
+# Editor settings
+.vscode/
