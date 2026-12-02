@@ -23,6 +23,7 @@ class edge;
 // Without the margin, rounding can make the predicates contradict each other, e.g. all four angles of a
 // slightly rotated square can test as obtuse, so that both diagonals count as crowded.
 const double obtuseMargin = 1e-10;
+const double diamMargin = 1e-10;   // relative; see obtuseMargin
 inline bool obtuse(double a, double b, double c){ return a + b < c*(1 - obtuseMargin); }
 
 std::vector<std::vector<double>> pointCloud;
@@ -68,7 +69,6 @@ inline index pairIndex(index a, index b){
 }
 bit_tree_column tempCol;
 index H1pivotcounter = 0;
-double lowerThresh = 0;
 
 std::vector<edge> edges;
 // Death times are only stored for edges that can die: the uncrowded edges that create an H1 class.
@@ -90,12 +90,12 @@ class edge
         double deathTime() const { return slot < 0 ? -1.0 : deathTimes[slot]; }
         void setDeath(double d){ deathTimes[slot] = d; }
         
-        // should only be called if edgeInfo1 >= -1, which is the same as i being crowded
+        // should only be called if edgeInfo1 >= -1
         void simplifyCrowded(){
-            double myDist = -1;   // max(distance, lowerThresh), computed the first time it is needed
+            double myDist = -1;   // distance, computed the first time it is needed
             auto validNow = [&](double t){
                 if(t < 0) return true;
-                if(myDist < 0) myDist = std::max(distance(), lowerThresh);
+                if(myDist < 0) myDist = distance();
                 return t <= myDist;
             };
             bool madeAChange = true;
@@ -185,7 +185,7 @@ class edge
             const edge& edgeM = edges[COLM(*this).back()];
             // Stop if edgeM is uncrowded and still alive (edgeInfo1 == -3), or if
             // the column of edgeM is to the right of that of this edge, so we cannot add it.
-            if(edgeM.edgeInfo1 == -3 || edgeM.deathTime() > std::max(deathTime(), lowerThresh)){
+            if(edgeM.edgeInfo1 == -3 || edgeM.deathTime() > deathTime()){
                 return;
             }
             COLM(*this).pop_back();
@@ -244,16 +244,6 @@ void exhaust(column& col, double d){
 
 static_assert(sizeof(edge) == 16, "edge should be 16 bytes");
 
-int findIndex(index p, const std::vector<uint16_t>& nbrs, double target){
-    auto it = std::upper_bound(nbrs.begin(), nbrs.end(), target,
-        [p](double value, uint16_t r) { return value < sqDist(p, r); });
-    if (it == nbrs.begin()) {
-        return -1;  // No element <= query
-    }
-    return static_cast<int>(it - nbrs.begin()) - 1;
-}
-
-
 // Reduces bitCol at time deathT.
 // If doNotTouchOtherColumns: returns true iff bitCol is reduced to 0. Stops and returns false at the first
 //   entry that cannot be expanded at time deathT, leaving bitCol nonempty.
@@ -265,7 +255,7 @@ bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColu
     bool returnVal = false;
     while(!bitCol->is_empty()){
         index m = bitCol->get_max_index();
-        // m is crowded
+        // m is stored as a pair (crowded, or uncrowded and dead with at most two entries)
         if(edges[m].edgeInfo1 >= -1 && edges[m].deathTime() <= deathT){
             bitCol->add_index(m);
             edges[m].simplifyCrowded();
@@ -546,7 +536,6 @@ std::vector<std::pair<double, double>> H1barcode(){
         i++;
         double pq = edg.distance();
         bitColumnSingleEdge.add_index(i);
-        // This check gives a huge speedup
         if(reduceUnc(&bitColumnSingleEdge, pq, true)){
             edg.edgeInfo1 = -1;
             edg.edgeInfo2 = -1;
@@ -566,7 +555,6 @@ std::vector<std::pair<double, double>> H1barcode(){
         for(index j=0; j < (index)nborsP.size(); j++){
             const index rIndex = nborsP[j];
             if(rIndex == qIndex){
-                j = std::max(j, (index)findIndex(pIndex, nborsP, diamThreshold-pq));
                 continue;
             }
             //////////////////////////////////////////////////////////////////////////
@@ -584,12 +572,12 @@ std::vector<std::pair<double, double>> H1barcode(){
                 // r is in the min enclosing ball of {p,q}. One can prove that any uncrowded
                 // pqs that doesn't reduce to 0 has larger circumdiameter than pqr.
                 diamThreshold = std::max(diamThreshold, pqrDiameter);
-                if(threshold < diamThreshold - 0.00001){
+                if(threshold < diamThreshold*(1 - diamMargin)){
                     break;
                 }
                 continue;
             }
-            if(pqrDiameter < diamThreshold - 0.00001){
+            if(pqrDiameter < diamThreshold*(1 - diamMargin)){
                 continue;
             }
             if(pr > threshold){
@@ -633,7 +621,7 @@ std::vector<std::pair<double, double>> H1barcode(){
             }
             if(changedSomething){
                 threshold = threshForZeroingOut(i);
-                if(threshold < diamThreshold - 0.00001){
+                if(threshold < diamThreshold*(1 - diamMargin)){
                     break;
                 }
             }
@@ -676,12 +664,7 @@ int main(int argc, char** argv) {
     std::cerr << "Time after computing distances: " << secondTime.count() << " seconds\n";
     std::cerr << "Cofaces skipped: " << noOfSkipped << ", reduced: " << noOfReduced << "\n";
 
-    // Bars are (birth^2, death^2); take square roots for the actual barcode.
-    // A death of -1 (never killed) is kept negative, so write_barcode still writes it as 'inf'.
-    for(auto& [birth, death] : barcode){
-        birth = std::sqrt(birth);
-        if(death >= 0) death = std::sqrt(death);
-    }
+    // Bars are ((birth diameter)^2, (death diameter)^2): squared Čech diameters. A death of -1 (never killed) is written as 'inf'.
     if(!write_barcode(output_filename, barcode)){
         return 1;
     }

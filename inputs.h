@@ -22,7 +22,7 @@ inline void print_help_and_exit(const char* program_name) {
               << "             separated by spaces, tabs or commas.\n"
               << "             Empty lines and lines starting with '#' are ignored.\n"
               << "output_file: optional. Each line is one H1 bar 'birth death', where birth and death are\n"
-              << "             diameters (not radii); a bar that never dies has death 'inf'.\n"
+              << "             squared diameters (not squared radii); a bar that never dies has death 'inf'.\n"
               << "             Bars of length zero are not written.\n"
               << "             If omitted, the bars are written to standard output.\n";
     std::exit(1);
