@@ -3,6 +3,9 @@
 *.o
 *.obj
 velocech
+velocech_density
+velocech_all_degrees
+velocech_p
 velocech_for_testing
 
 # Editor settings

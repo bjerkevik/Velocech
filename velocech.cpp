@@ -557,9 +557,9 @@ std::vector<std::pair<double, double>> H1barcode(){
             if(rIndex == qIndex){
                 continue;
             }
-            //////////////////////////////////////////////////////////////////////////
-            ////  A bunch of geometric checks that may allow skipping iterations  ////
-            //////////////////////////////////////////////////////////////////////////
+            ////////////////////////////////////////////////////////////////
+            ////  A bunch of checks that may allow skipping iterations  ////
+            ////////////////////////////////////////////////////////////////
             const double pr = sqDist(pIndex, rIndex);
             const double qr = sqDist(qIndex, rIndex);
             // If the triangle is obtuse at p or q, it's crowded, so we can skip it (see obtuse()).
@@ -586,9 +586,6 @@ std::vector<std::pair<double, double>> H1barcode(){
             if(pqrDiameter > threshold){
                 continue;
             }
-            ////////////////////////////////////////////////////////////
-            ////  Done with geometry, the rest is column reduction  ////
-            ////////////////////////////////////////////////////////////
             // bitColumnpqr is empty
             // Skip pqr if some earlier zero coface pqc has pqc, prc and qrc all of strictly lower grade (see skipMargin).
             // The most recent candidates are tried first, since they are the most likely to work.
