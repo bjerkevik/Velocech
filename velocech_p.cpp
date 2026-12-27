@@ -70,7 +70,7 @@ std::vector<double> coords; // flat copy of pointCloud: point a is coords[a*dim 
     }
     return (s0 + s1) + (s2 + s3);
 }
-inline double sqDist(index a, index b){
+inline double sqDist(phat::index a, phat::index b){
     const double* x = &coords[a*dim];
     const double* y = &coords[b*dim];
     if(dim >= 8) return sqDistLong(x, y);
@@ -83,13 +83,13 @@ inline double sqDist(index a, index b){
 }
 
 int32_t noOfPoints;
-index noOfPairs;
+phat::index noOfPairs;
 // position of the pair {a, b} (a != b) in the list of all pairs i<j, ordered by i and then j
-inline index pairIndex(index a, index b){
+inline phat::index pairIndex(phat::index a, phat::index b){
     if(a > b) std::swap(a, b);
     return a*noOfPoints - a*(a+1)/2 + (b - a - 1);
 }
-index H1pivotcounter = 0;
+phat::index H1pivotcounter = 0;
 
 std::vector<edge> edges;
 // Death times are only stored for edges that can die: the uncrowded edges that create an H1 class.
@@ -169,10 +169,10 @@ inline double sortKey(const edge& e){
 void allSortedDistances() {
     edges.resize(noOfPairs);
     #pragma omp parallel for schedule(dynamic, 16)
-    for (index i=0; i < noOfPoints; i++){
+    for (phat::index i=0; i < noOfPoints; i++){
         // position of pair (i, i+1) in the list of all pairs i<j
-        index ijCounter = i*noOfPoints - i*(i+1)/2;
-        for (index j=i+1; j < noOfPoints; j++){
+        phat::index ijCounter = i*noOfPoints - i*(i+1)/2;
+        for (phat::index j=i+1; j < noOfPoints; j++){
             edge& e = edges[ijCounter];
             const double d = sqDist(i, j);
             setSortKey(e, d);
@@ -190,7 +190,7 @@ void allSortedDistances() {
     #endif
     edgeIndices.resize(noOfPairs);
     #pragma omp parallel for
-    for (index k=0; k < noOfPairs; k++){
+    for (phat::index k=0; k < noOfPairs; k++){
         edgeIndices[pairIndex(edges[k].points.first, edges[k].points.second)] = (int32_t)k;
     }
 }
@@ -228,11 +228,11 @@ struct One {};
 class Z2Work {
     bit_tree_column b;
 public:
-    void init(index n){ b.init(n); }
+    void init(phat::index n){ b.init(n); }
     bool isEmpty() const { return b.is_empty(); }
-    index maxIndex() const { return b.get_max_index(); }
-    void addTerm(index m, One){ b.add_index(m); }
-    One take(index m){ b.add_index(m); return One(); }
+    phat::index maxIndex() const { return b.get_max_index(); }
+    void addTerm(phat::index m, One){ b.add_index(m); }
+    One take(phat::index m){ b.add_index(m); return One(); }
     void addCol(const column& col, One){ b.add_col(col); }
     void getColAndClear(column& out){ b.get_col_and_clear(out); }
     void getCol(column& out){ b.get_col(out); }
@@ -247,12 +247,12 @@ struct Z2 {
     static One sign(bool){ return One(); }
     static One mul(One, One){ return One(); }
     static One negInv(One){ return One(); }
-    static index idx(index e){ return e; }
-    static One coef(index){ return One(); }
-    static index entry(index m, One){ return m; }
-    static One pc1(index){ return One(); }
-    static One pc2(index){ return One(); }
-    static void setPc(index, One, One){}
+    static phat::index idx(phat::index e){ return e; }
+    static One coef(phat::index){ return One(); }
+    static phat::index entry(phat::index m, One){ return m; }
+    static One pc1(phat::index){ return One(); }
+    static One pc2(phat::index){ return One(); }
+    static void setPc(phat::index, One, One){}
 };
 
 // Z/p for a prime p chosen at runtime. Coefficients are kept in [1, p-1] (in [0, p-1] inside working columns).
@@ -290,17 +290,17 @@ class ZpWork {
     bit_tree_column bits;
     std::vector<uint16_t> coef;
 public:
-    void init(index n){ bits.init(n); coef.assign(n, 0); }
+    void init(phat::index n){ bits.init(n); coef.assign(n, 0); }
     bool isEmpty() const { return bits.is_empty(); }
-    index maxIndex() const { return bits.get_max_index(); }
-    void addTerm(index m, uint32_t c){
+    phat::index maxIndex() const { return bits.get_max_index(); }
+    void addTerm(phat::index m, uint32_t c){
         const uint32_t old = coef[m];
         uint32_t s = old + c;
         if(s >= ZpArith::p) s -= ZpArith::p;
         coef[m] = (uint16_t)s;
         if(old == 0 || s == 0) bits.add_index(m);   // m entered or left the support (c != 0, so not both)
     }
-    uint32_t take(index m){
+    uint32_t take(phat::index m){
         const uint32_t c = coef[m];
         coef[m] = 0;
         bits.add_index(m);
@@ -317,7 +317,7 @@ public:
     void getColAndClear(std::vector<ZpEntry>& out){
         out.clear();
         while(!isEmpty()){
-            const index m = maxIndex();
+            const phat::index m = maxIndex();
             out.push_back({(int32_t)m, take(m)});
         }
         std::reverse(out.begin(), out.end());
@@ -340,12 +340,12 @@ struct Zp : ZpArith {
     static uint32_t one(){ return 1; }
     static uint32_t sign(bool positive){ return positive ? 1 : p - 1; }
     static uint32_t negInv(uint32_t a){ return p - invTable[a]; }
-    static index idx(const ZpEntry& e){ return e.idx; }
+    static phat::index idx(const ZpEntry& e){ return e.idx; }
     static uint32_t coef(const ZpEntry& e){ return e.c; }
-    static ZpEntry entry(index m, uint32_t c){ return {(int32_t)m, c}; }
-    static uint32_t pc1(index e){ return pairCoefs[e].c1; }
-    static uint32_t pc2(index e){ return pairCoefs[e].c2; }
-    static void setPc(index e, uint32_t c1, uint32_t c2){ pairCoefs[e] = {(uint16_t)c1, (uint16_t)c2}; }
+    static ZpEntry entry(phat::index m, uint32_t c){ return {(int32_t)m, c}; }
+    static uint32_t pc1(phat::index e){ return pairCoefs[e].c1; }
+    static uint32_t pc2(phat::index e){ return pairCoefs[e].c2; }
+    static void setPc(phat::index e, uint32_t c1, uint32_t c2){ pairCoefs[e] = {(uint16_t)c1, (uint16_t)c2}; }
 };
 
 //////////////////////////////////////////////////////////////////////////////
@@ -362,7 +362,7 @@ struct Solver {
     Work exhCol;               // used by exhaust
 
     Col& colm(const edge& e){ return cols[e.edgeInfo2]; }   // for edges with edgeInfo1 == -2
-    static index pos(const edge& e){ return &e - edges.data(); }
+    static phat::index pos(const edge& e){ return &e - edges.data(); }
 
     void init(){
         tempCol.init(noOfPairs);
@@ -370,7 +370,7 @@ struct Solver {
     }
 
     // w += c * (the representation of em), for an edge em in pair form, at position m.
-    static void addPairRep(Work& w, const edge& em, index m, C c){
+    static void addPairRep(Work& w, const edge& em, phat::index m, C c){
         if(em.edgeInfo1 >= 0){
             w.addTerm(em.edgeInfo1, F::mul(c, F::pc1(m)));
         }
@@ -381,7 +381,7 @@ struct Solver {
 
     // should only be called if e.edgeInfo1 >= -1
     void simplifyCrowded(edge& e){
-        const index ePos = pos(e);
+        const phat::index ePos = pos(e);
         C c1 = F::pc1(ePos), c2 = F::pc2(ePos);
         double myDist = -1;   // distance, computed the first time it is needed
         auto validNow = [&](double t){
@@ -393,7 +393,7 @@ struct Solver {
         while(madeAChange){
             madeAChange = false;
             if(e.edgeInfo1 >= 0 && validNow(edges[e.edgeInfo1].deathTime())){
-                const index aPos = e.edgeInfo1;
+                const phat::index aPos = e.edgeInfo1;
                 edge& edgeA = edges[aPos];
                 if(edgeA.edgeInfo1 == -1){
                     e.edgeInfo1 = edgeA.edgeInfo2;
@@ -426,7 +426,7 @@ struct Solver {
                 }
             }
             if(e.edgeInfo2 >= 0 && validNow(edges[e.edgeInfo2].deathTime())){
-                const index bPos = e.edgeInfo2;
+                const phat::index bPos = e.edgeInfo2;
                 edge& edgeB = edges[bPos];
                 if(edgeB.edgeInfo1 == -1){
                     e.edgeInfo2 = edgeB.edgeInfo2;
@@ -463,9 +463,9 @@ struct Solver {
     }
 
     //returns true iff the edge e = pq is uncrowded
-    bool computemu(edge& e, index pIndex, index qIndex){
+    bool computemu(edge& e, phat::index pIndex, phat::index qIndex){
         const double distance = sqDist(pIndex, qIndex);
-        for (index m : nborsSortedByDist[pIndex]){
+        for (phat::index m : nborsSortedByDist[pIndex]){
             if (m == qIndex) {
                 e.edgeInfo1 = -3;
                 e.edgeInfo2 = 0;   // must not be -1 for uncrowded edges (see simplifyCrowded)
@@ -492,7 +492,7 @@ struct Solver {
         if(col.empty()){
             return;
         }
-        const index mPos = F::idx(col.back());
+        const phat::index mPos = F::idx(col.back());
         const edge& edgeM = edges[mPos];
         // Stop if edgeM is uncrowded and still alive (edgeInfo1 == -3), or if
         // the column of edgeM is to the right of that of this edge, so we cannot add it.
@@ -525,7 +525,7 @@ struct Solver {
         exhCol.addCol(col, mult);
         Col kept;
         while(!exhCol.isEmpty()){
-            const index m = exhCol.maxIndex();
+            const phat::index m = exhCol.maxIndex();
             const C c = exhCol.take(m);
             edge& em = edges[m];
             if(em.edgeInfo1 >= -1 && em.deathTime() <= d){
@@ -547,7 +547,7 @@ struct Solver {
     // Stores col as the new representation of em: in pair form if it has at most two entries, in cols otherwise.
     // Only for edges that do not have a column in cols yet.
     void storeRep(edge& em, Col& col){
-        const index m = pos(em);
+        const phat::index m = pos(em);
         if(col.size() == 0){
             em.edgeInfo1 = -1;
             em.edgeInfo2 = -1;
@@ -579,7 +579,7 @@ struct Solver {
     bool reduceUnc(Work* w, double& deathT, bool doNotTouchOtherColumns){
         bool returnVal = false;
         while(!w->isEmpty()){
-            const index m = w->maxIndex();
+            const phat::index m = w->maxIndex();
             edge& em = edges[m];
             // m is stored as a pair (crowded, or uncrowded and dead with at most two entries)
             if(em.edgeInfo1 >= -1 && em.deathTime() <= deathT){
@@ -650,12 +650,12 @@ struct Solver {
         return true;
     }
 
-    double threshForZeroingOut(index i){
+    double threshForZeroingOut(phat::index i){
         double thresh = -INFINITY;
         tempCol.clear();
         tempCol.addTerm(i, F::one());
         while(!tempCol.isEmpty()){
-            const index m = tempCol.maxIndex();
+            const phat::index m = tempCol.maxIndex();
             const edge& em = edges[m];
             // m crowded
             if(em.edgeInfo1 >= -1){
@@ -679,8 +679,8 @@ struct Solver {
     }
 
     std::vector<std::pair<double, double>> H1barcode(){
-        std::vector<std::pair<index, index>> columnsH0(noOfPoints, std::pair<index, index>{-1, -1});
-        for(index k=0; k < noOfPairs; k++){
+        std::vector<std::pair<phat::index, phat::index>> columnsH0(noOfPoints, std::pair<phat::index, phat::index>{-1, -1});
+        for(phat::index k=0; k < noOfPairs; k++){
             edge& edg = edges[k];
             const auto [p, q] = edg.points;
             if(!computemu(edg, p, q)){
@@ -724,7 +724,7 @@ struct Solver {
         work.init(noOfPairs);
         struct Cand { int32_t c; double g, pc, qc; };   // c, grade of pqc, |pc|^2, |qc|^2
         std::vector<Cand> zeroCofaces;   // candidates c: cofaces pqc of the current edge pq that reduced to zero
-        index i = -1;
+        phat::index i = -1;
         for(edge& edg : edges){
             i++;
             double pq = edg.distance();
@@ -734,8 +734,8 @@ struct Solver {
                 edg.edgeInfo2 = -1;
                 continue;
             }
-            const index pIndex = edg.points.first;
-            const index qIndex = edg.points.second;
+            const phat::index pIndex = edg.points.first;
+            const phat::index qIndex = edg.points.second;
             Col columnSingleEdge;
             work.getColAndClear(columnSingleEdge);
             double threshold = threshForZeroingOut(i);
@@ -745,8 +745,8 @@ struct Solver {
             ////  Go through the cofaces of edge i  ////
             ////////////////////////////////////////////
             const std::vector<uint16_t>& nborsP = nborsSortedByDist[pIndex];
-            for(index j=0; j < (index)nborsP.size(); j++){
-                const index rIndex = nborsP[j];
+            for(phat::index j=0; j < (phat::index)nborsP.size(); j++){
+                const phat::index rIndex = nborsP[j];
                 if(rIndex == qIndex){
                     continue;
                 }
@@ -803,8 +803,8 @@ struct Solver {
                     }
                     noOfReduced++;
                 }
-                index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
-                index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
+                phat::index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
+                phat::index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
                 // boundary of pqr: (q,r) - (p,r) + (p,q), with [p,q] replaced by columnSingleEdge
                 work.addTerm(prIndex, F::sign(rIndex < pIndex));
                 work.addTerm(qrIndex, F::sign(qIndex < rIndex));
@@ -821,7 +821,7 @@ struct Solver {
                 }
             }
         }
-        for(index i=0; i < H1pivotcounter; i++){
+        for(phat::index i=0; i < H1pivotcounter; i++){
             barcode[i] = {edges[slotEdge[i]].distance(), deathTimes[i]};
         }
         return barcode;
@@ -901,7 +901,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     noOfPoints = (int32_t)pointCloud.size();
-    noOfPairs = (index)noOfPoints*(noOfPoints-1)/2;
+    noOfPairs = (phat::index)noOfPoints*(noOfPoints-1)/2;
     // Timing goes to std::cerr, so that standard output contains only the barcode.
     std::cerr << noOfPoints << " points in dimension " << dim << ", coefficients in Z/" << modulus
               << ((modulus == 2 && !generic) ? "" : " (general code)") << "\n";

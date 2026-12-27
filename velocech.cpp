@@ -48,7 +48,7 @@ std::vector<double> coords; // flat copy of pointCloud: point a is coords[a*dim 
     }
     return (s0 + s1) + (s2 + s3);
 }
-inline double sqDist(index a, index b){
+inline double sqDistCoords(phat::index a, phat::index b){
     const double* x = &coords[a*dim];
     const double* y = &coords[b*dim];
     if(dim >= 8) return sqDistLong(x, y);
@@ -59,16 +59,27 @@ inline double sqDist(index a, index b){
     }
     return s;
 }
+// In dimension >= 16 (if it fits in memory), all squared distances are computed once and stored (see main): a coface
+// loop then reads two rows of this matrix instead of computing long sums. The values are those of sqDistCoords
+// (sqDistLong is not inlined, so its rounding is the same everywhere). In loops, the point that stays fixed should be
+// the first argument, so that the reads go along one row. With the matrix, a 2000-point cloud in dimension 20 ran
+// about 25% faster, and a 1000-point cloud in dimension 100 about 5 times faster; in dimension 10 it was slower.
+std::vector<double> distMatrix;
+phat::index distStride = 0;   // 0 if there is no matrix
+inline double sqDist(phat::index a, phat::index b){
+    if(distStride) return distMatrix[a*distStride + b];
+    return sqDistCoords(a, b);
+}
 
 int32_t noOfPoints;
-index noOfPairs;
+phat::index noOfPairs;
 // position of the pair {a, b} (a != b) in the list of all pairs i<j, ordered by i and then j
-inline index pairIndex(index a, index b){
+inline phat::index pairIndex(phat::index a, phat::index b){
     if(a > b) std::swap(a, b);
     return a*noOfPoints - a*(a+1)/2 + (b - a - 1);
 }
 bit_tree_column tempCol;
-index H1pivotcounter = 0;
+phat::index H1pivotcounter = 0;
 
 std::vector<edge> edges;
 // Death times are only stored for edges that can die: the uncrowded edges that create an H1 class.
@@ -156,15 +167,17 @@ class edge
             }
         }
         //returns true iff edge i is uncrowded
-        bool computemu(index pIndex, index qIndex){
+        bool computemu(phat::index pIndex, phat::index qIndex){
             const double distance = sqDist(pIndex, qIndex);
-            for (index m : nborsSortedByDist[pIndex]){
+            for (phat::index m : nborsSortedByDist[pIndex]){
                 if (m == qIndex) {
                     edgeInfo1 = -3;
                     edgeInfo2 = 0;   // must not be -1 for uncrowded edges (see simplifyCrowded)
                     return true;
                 }
-                if(obtuse(sqDist(pIndex, m), sqDist(m, qIndex), distance)) {
+                // sqDist(qIndex, m), not sqDist(m, qIndex): with the distance matrix, this reads along row q instead of
+                // jumping to a new row for every m (the values are the same, since x-y and y-x have the same squares)
+                if(obtuse(sqDist(pIndex, m), sqDist(qIndex, m), distance)) {
                     edgeInfo1 = edgeIndices[pairIndex(m, pIndex)];
                     edgeInfo2 = edgeIndices[pairIndex(m, qIndex)];
                     return false;
@@ -222,7 +235,7 @@ void exhaust(column& col, double d){
     exhCol.add_col(col);
     column kept;
     while(!exhCol.is_empty()){
-        const index m = exhCol.get_max_index();
+        const phat::index m = exhCol.get_max_index();
         exhCol.add_index(m);   // remove m
         edge& em = edges[m];
         if(em.edgeInfo1 >= -1 && em.deathTime() <= d){
@@ -254,7 +267,7 @@ static_assert(sizeof(edge) == 16, "edge should be 16 bytes");
 bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColumns){
     bool returnVal = false;
     while(!bitCol->is_empty()){
-        index m = bitCol->get_max_index();
+        phat::index m = bitCol->get_max_index();
         // m is stored as a pair (crowded, or uncrowded and dead with at most two entries)
         if(edges[m].edgeInfo1 >= -1 && edges[m].deathTime() <= deathT){
             bitCol->add_index(m);
@@ -357,12 +370,12 @@ bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColu
     return true;
 }
 
-double threshForZeroingOut(index i){
+double threshForZeroingOut(phat::index i){
     double thresh = -INFINITY;
     tempCol.clear();
     tempCol.add_index(i);
     while(!tempCol.is_empty()){
-        index m = tempCol.get_max_index();
+        phat::index m = tempCol.get_max_index();
         // m crowded
         if(edges[m].edgeInfo1 >= -1){
             tempCol.add_index(m);
@@ -446,10 +459,10 @@ inline double sortKey(const edge& e){
 void allSortedDistances() {
     edges.resize(noOfPairs);
     #pragma omp parallel for schedule(dynamic, 16)
-    for (index i=0; i < noOfPoints; i++){
+    for (phat::index i=0; i < noOfPoints; i++){
         // position of pair (i, i+1) in the list of all pairs i<j
-        index ijCounter = i*noOfPoints - i*(i+1)/2;
-        for (index j=i+1; j < noOfPoints; j++){
+        phat::index ijCounter = i*noOfPoints - i*(i+1)/2;
+        for (phat::index j=i+1; j < noOfPoints; j++){
             edge& e = edges[ijCounter];
             const double d = sqDist(i, j);
             setSortKey(e, d);
@@ -467,7 +480,7 @@ void allSortedDistances() {
     #endif
     edgeIndices.resize(noOfPairs);
     #pragma omp parallel for
-    for (index k=0; k < noOfPairs; k++){
+    for (phat::index k=0; k < noOfPairs; k++){
         edgeIndices[pairIndex(edges[k].points.first, edges[k].points.second)] = (int32_t)k;
     }
 }
@@ -484,9 +497,46 @@ std::vector<std::vector<uint16_t>> sortedDistancesFromEachPoint() {
     return distFromEachPoint;
 }
 
+// The spanning tree of H0 deaths, rooted at point 0: the parent and the depth of each point.
+std::vector<int32_t> treeParent, treeDepth;
+
+void rootTree(const std::vector<std::vector<int32_t>>& treeNbors){
+    treeParent.assign(noOfPoints, -1);
+    treeDepth.assign(noOfPoints, 0);
+    std::vector<int32_t> queue;
+    queue.reserve(noOfPoints);
+    queue.push_back(0);
+    treeParent[0] = 0;
+    for(size_t h = 0; h < queue.size(); h++){
+        const int32_t x = queue[h];
+        for(int32_t y : treeNbors[x]){
+            if(treeParent[y] < 0){
+                treeParent[y] = x;
+                treeDepth[y] = treeDepth[x] + 1;
+                queue.push_back(y);
+            }
+        }
+    }
+}
+
+// Calls f(m) for each interior vertex m of the path from p to q in the tree, until f returns true. Walks up from
+// the deeper of the two current ends, so every vertex visited is on the path.
+template<class F> inline void forEachPathVertex(int32_t p, int32_t q, F f){
+    int32_t x = p, y = q;
+    while(true){
+        int32_t m;
+        if(treeDepth[x] >= treeDepth[y]){ x = treeParent[x]; m = x; }
+        else{ y = treeParent[y]; m = y; }
+        // m is p or q: no interior vertices left. x == y: the two ends met at their common ancestor, visited already.
+        if(m == p || m == q || x == y) return;
+        if(f(m)) return;
+    }
+}
+
 std::vector<std::pair<double, double>> H1barcode(){
-    std::vector<std::pair<index, index>> columnsH0(noOfPoints, std::pair{-1, -1});
-    for(index k=0; k < noOfPairs; k++){
+    std::vector<std::pair<phat::index, phat::index>> columnsH0(noOfPoints, std::pair{-1, -1});
+    std::vector<std::vector<int32_t>> treeNbors(noOfPoints);   // the spanning tree of H0 deaths
+    for(phat::index k=0; k < noOfPairs; k++){
         edge& edg = edges[k];
         const auto [p, q] = edg.points;
         if(!edg.computemu(p,q)){
@@ -517,10 +567,14 @@ std::vector<std::pair<double, double>> H1barcode(){
                 //the edge is dead (so can be ignored when computing H1)
                 edg.edgeInfo1 = -1;
                 edg.edgeInfo2 = -1;
+                treeNbors[p].push_back(q);
+                treeNbors[q].push_back(p);
                 break;
             }
         }
     }
+    rootTree(treeNbors);
+    std::vector<std::vector<int32_t>>().swap(treeNbors);
     /////////////////////////////////////
     ////         Computing H1        ////
     /////////////////////////////////////
@@ -529,9 +583,43 @@ std::vector<std::pair<double, double>> H1barcode(){
     bit_tree_column bitColumnSingleEdge, bitColumnpqr;
     bitColumnSingleEdge.init(noOfPairs);
     bitColumnpqr.init(noOfPairs);
+    // Before the main loop: for each edge ab that creates an H1 class, reduce one triangle abc, where c is on the path
+    // from a to b in the spanning tree and abc has no obtuse angle; of those, the one of lowest grade. This gives almost
+    // every such edge a finite death time early, an upper bound that the main loop lowers to the right value. Then
+    // threshForZeroingOut() is finite for far more edges, so fewer triangles pass the checks in the coface loops below.
+    // This is safe: reduceUnc() handles triangles in any order (the main loop does not take them in order of grade
+    // either), and reducing an extra triangle of the filtration does not change the barcode.
+    // Such a c exists: since ab is uncrowded, the angle at c is never obtuse. Let t(c) be the position of the
+    // projection of c onto the line ab, with t(a) = 0 and t(b) = 1; the angle at a (at b) is obtuse iff t(c) < 0 (> 1).
+    // If no interior vertex of the path had 0 <= t(c) <= 1, some edge of the path would go from t <= 0 to t >= 1 with
+    // an end strictly outside [0, 1], and would be longer than ab. But the path edges came before ab in the H0 loop.
+    // (If rounding rejects every c, the edge is skipped; that only means less is gained.)
+    for(phat::index s = 0; s < H1pivotcounter; s++){
+        const phat::index k = slotEdge[s];
+        const phat::index aIndex = edges[k].points.first;
+        const phat::index bIndex = edges[k].points.second;
+        const double ab = edges[k].distance();
+        int32_t best = -1;
+        double bestGrade = INFINITY;
+        forEachPathVertex((int32_t)aIndex, (int32_t)bIndex, [&](int32_t c){
+            const double ac = sqDist(aIndex, c), bc = sqDist(bIndex, c);
+            if(obtuse(ab, ac, bc) || obtuse(ab, bc, ac) || obtuse(ac, bc, ab)) return false;
+            const double g = circumDiamSq(ab, ac, bc);   // computed as in the main loop, so the grades agree
+            if(g < bestGrade){
+                bestGrade = g;
+                best = c;
+            }
+            return false;
+        });
+        if(best < 0) continue;
+        bitColumnpqr.add_index(k);
+        bitColumnpqr.add_index(edgeIndices[pairIndex(aIndex, best)]);
+        bitColumnpqr.add_index(edgeIndices[pairIndex(bIndex, best)]);
+        reduceUnc(&bitColumnpqr, bestGrade, false);
+    }
     struct Cand { int32_t c; double g, pc, qc; };   // c, grade of pqc, |pc|^2, |qc|^2
     std::vector<Cand> zeroCofaces;   // candidates c: cofaces pqc of the current edge pq that reduced to zero
-    index i = -1;
+    phat::index i = -1;
     for(edge& edg : edges){
         i++;
         double pq = edg.distance();
@@ -541,8 +629,8 @@ std::vector<std::pair<double, double>> H1barcode(){
             edg.edgeInfo2 = -1;
             continue;
         }
-        const index pIndex = edg.points.first;
-        const index qIndex = edg.points.second;
+        const phat::index pIndex = edg.points.first;
+        const phat::index qIndex = edg.points.second;
         column columnSingleEdge = {};
         bitColumnSingleEdge.get_col_and_clear(columnSingleEdge);
         double threshold = threshForZeroingOut(i);
@@ -552,8 +640,8 @@ std::vector<std::pair<double, double>> H1barcode(){
         ////  Go through the cofaces of edge i  ////
         ////////////////////////////////////////////
         const std::vector<uint16_t>& nborsP = nborsSortedByDist[pIndex];
-        for(index j=0; j < (index)nborsP.size(); j++){
-            const index rIndex = nborsP[j];
+        for(phat::index j=0; j < (phat::index)nborsP.size(); j++){
+            const phat::index rIndex = nborsP[j];
             if(rIndex == qIndex){
                 continue;
             }
@@ -607,8 +695,8 @@ std::vector<std::pair<double, double>> H1barcode(){
                 }
                 noOfReduced++;
             }
-            index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
-            index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
+            phat::index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
+            phat::index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
             bitColumnpqr.add_index(prIndex);
             bitColumnpqr.add_index(qrIndex);
             bitColumnpqr.add_col(columnSingleEdge);
@@ -624,7 +712,7 @@ std::vector<std::pair<double, double>> H1barcode(){
             }
         }
     }
-    for(index i=0; i < H1pivotcounter; i++){
+    for(phat::index i=0; i < H1pivotcounter; i++){
         barcode[i] = {edges[slotEdge[i]].distance(), deathTimes[i]};
     }
     return barcode;
@@ -641,7 +729,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     noOfPoints = (int32_t)pointCloud.size();
-    noOfPairs = (index)noOfPoints*(noOfPoints-1)/2;
+    noOfPairs = (phat::index)noOfPoints*(noOfPoints-1)/2;
     tempCol.init(noOfPairs);
     exhCol.init(noOfPairs);
     // Timing goes to std::cerr, so that standard output contains only the barcode.
@@ -649,6 +737,14 @@ int main(int argc, char** argv) {
     coords.resize((size_t)noOfPoints*dim);
     for(int a=0; a<noOfPoints; a++) for(int l=0; l<dim; l++) coords[(size_t)a*dim+l] = pointCloud[a][l];
     auto start = std::chrono::steady_clock::now();
+    // The distance matrix takes 8 bytes per ordered pair, so it is used for up to about 13,700 points.
+    if(dim >= 16 && (double)noOfPoints*noOfPoints*sizeof(double) <= 1.5e9){
+        distMatrix.resize((size_t)noOfPoints*noOfPoints);
+        #pragma omp parallel for schedule(dynamic, 16)
+        for(phat::index a = 0; a < noOfPoints; a++)
+            for(phat::index b = 0; b < noOfPoints; b++) distMatrix[a*noOfPoints + b] = a == b ? 0.0 : sqDistCoords(a, b);
+        distStride = noOfPoints;
+    }
     allSortedDistances();
     nborsSortedByDist = sortedDistancesFromEachPoint();
     auto end = std::chrono::steady_clock::now();

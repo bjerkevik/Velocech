@@ -20,18 +20,20 @@
 //     v in their diametral ball become crowded.
 //
 // Usage: velocech_density [options] <input> [output]
+// Output (the file output, or standard output if it is omitted): a sub-bifiltration of the codensity x Čech
+// bifiltration with the same H1 (all vertices, a few of the edges and triangles), in scc2020 format. mpfree turns it
+// into a minimal presentation of the 2-parameter module. See writeScc.
 // Options:
 //   --percentile P     codensity -sum_q exp(-|p-q|^2/sigma^2) with sigma the P-th percentile of the nonzero
 //                      pairwise distances (default, with P = 0.1, as in Alonso-Kerber-Lam-Lesnick)
 //   --sigma S          the same codensity with a given sigma
 //   --knn K            codensity = squared distance to the K-th nearest neighbour
 //   --function FILE    codensity read from FILE: one value per line, in the order of the input points
+//   --history FILE     write the bar history (the H1 barcodes of all slices, see below)
 //   --codensity FILE   write, for each input point: its codensity and its rank in the insertion order
 //   --maps FILE        write the maps between consecutive slices (see "Maps" below)
-//   --scc FILE         write a sub-bifiltration of the codensity x Čech bifiltration with the same H1 (all vertices,
-//                      a few of the edges and triangles), in scc2020 format: mpfree turns it into a minimal
-//                      presentation of the 2-parameter module. See writeScc.
-// Output: the bar history. For each slice (each distinct codensity value t, increasing), a line
+//   --no-scc           do not record or write the scc2020 output (for runs that only need the other outputs)
+// Bar history (--history): for each slice (each distinct codensity value t, increasing), a line
 //   slice <j> t <t> points <number of points in the slice>
 // followed by one line per bar that appeared or whose death changed since the previous slice:
 //   <birth^2> <death^2 or inf> <a> <b>
@@ -64,6 +66,10 @@
 #include <cstring>
 #include <charconv>
 #include "inputs.h"
+#ifdef _WIN32
+#include <io.h>      // _setmode: the scc2020 output on standard output must not get CRLF line endings
+#include <fcntl.h>
+#endif
 #ifdef _OPENMP
 #include <parallel/algorithm>
 #endif
@@ -94,7 +100,7 @@ std::vector<double> coords;   // point a is coords[a*dim .. a*dim+dim-1]; points
     }
     return (s0 + s1) + (s2 + s3);
 }
-inline double sqDistCoords(index a, index b){
+inline double sqDistCoords(phat::index a, phat::index b){
     const double* x = &coords[a*dim];
     const double* y = &coords[b*dim];
     if(dim >= 8) return sqDistLong(x, y);
@@ -110,15 +116,15 @@ inline double sqDistCoords(index a, index b){
 // as sqDistCoords (sqDistLong is not inlined, so its rounding is the same everywhere). In dimension 10 the matrix
 // was slower (cache misses outside the two rows cost more than the arithmetic); in dimension 20 it was faster.
 std::vector<double> distMatrix;
-index distStride = 0;
-inline double sqDist(index a, index b){
+phat::index distStride = 0;
+inline double sqDist(phat::index a, phat::index b){
     if(distStride) return distMatrix[a*distStride + b];
     return sqDistCoords(a, b);
 }
 
 int32_t noOfPoints;
-index noOfPairs;
-inline index pairIndex(index a, index b){
+phat::index noOfPairs;
+inline phat::index pairIndex(phat::index a, phat::index b){
     if(a > b) std::swap(a, b);
     return a*noOfPoints - a*(a+1)/2 + (b - a - 1);
 }
@@ -127,9 +133,9 @@ bit_tree_column tempCol;
 
 // The first point m (in order of distance from p) among the points 0 .. lim-1 that lies clearly inside the diametral
 // ball of pq, or -1 if there is none. This is the witness that makes pq crowded.
-inline int32_t witnessAmong(index p, index q, int32_t lim){
+inline int32_t witnessAmong(phat::index p, phat::index q, int32_t lim){
     const double distance = sqDist(p, q);
-    for(index m : nborsSortedByDist[p]){
+    for(phat::index m : nborsSortedByDist[p]){
         if(m == q) break;
         if(m >= lim) continue;
         if(obtuse(sqDist(p, m), sqDist(m, q), distance)) return (int32_t)m;
@@ -253,7 +259,7 @@ class edge
             }
         }
         // Returns true iff the edge is uncrowded among the present points. Otherwise stores the witness pair.
-        bool computemu(index pIndex, index qIndex){
+        bool computemu(phat::index pIndex, phat::index qIndex){
             const int32_t m = witnessAmong(pIndex, qIndex, present);
             if(m >= 0){
                 edgeInfo1 = edgeIndices[pairIndex(m, pIndex)];
@@ -304,7 +310,7 @@ void exhaust(column& col, double d){
     exhCol.add_col(col);
     column kept;
     while(!exhCol.is_empty()){
-        const index m = exhCol.get_max_index();
+        const phat::index m = exhCol.get_max_index();
         exhCol.add_index(m);
         edge& em = edges[m];
         if(em.edgeInfo1 >= -1 && em.deathTime() <= d){
@@ -325,7 +331,7 @@ void exhaust(column& col, double d){
 }
 
 long long passengerAnomalies = 0;   // should stay 0: a passenger can never be the largest entry of a cycle
-std::vector<index> parked;
+std::vector<phat::index> parked;
 
 // Reduces bitCol at time deathT. See velocech.cpp for the two modes.
 // Passengers count as zero: they are set aside while reducing. In doNotTouchOtherColumns mode they are put
@@ -336,7 +342,7 @@ bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColu
     bool returnVal = false;
     parked.clear();
     while(!bitCol->is_empty()){
-        index m = bitCol->get_max_index();
+        phat::index m = bitCol->get_max_index();
         if(edges[m].edgeInfo1 == PASSENGER){
             bitCol->add_index(m);
             parked.push_back(m);
@@ -361,7 +367,7 @@ bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColu
         }
         if(!parked.empty()){
             if(!doNotTouchOtherColumns) passengerAnomalies++;
-            for(index p : parked) bitCol->add_index(p);
+            for(phat::index p : parked) bitCol->add_index(p);
             parked.clear();
             if(!doNotTouchOtherColumns) m = bitCol->get_max_index();
         }
@@ -456,12 +462,12 @@ bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColu
 
 // The time at which edge i becomes zero (passengers count as zero), given the current representations.
 // INFINITY if it never does.
-double threshForZeroingOut(index i){
+double threshForZeroingOut(phat::index i){
     double thresh = -INFINITY;
     tempCol.clear();
     tempCol.add_index(i);
     while(!tempCol.is_empty()){
-        index m = tempCol.get_max_index();
+        phat::index m = tempCol.get_max_index();
         if(edges[m].edgeInfo1 == PASSENGER){
             tempCol.add_index(m);
             continue;
@@ -524,9 +530,9 @@ inline double sortKey(const edge& e){
 void allSortedDistances() {
     edges.resize(noOfPairs);
     #pragma omp parallel for schedule(dynamic, 16)
-    for (index i=0; i < noOfPoints; i++){
-        index ijCounter = i*noOfPoints - i*(i+1)/2;
-        for (index j=i+1; j < noOfPoints; j++){
+    for (phat::index i=0; i < noOfPoints; i++){
+        phat::index ijCounter = i*noOfPoints - i*(i+1)/2;
+        for (phat::index j=i+1; j < noOfPoints; j++){
             edge& e = edges[ijCounter];
             setSortKey(e, sqDist(i, j));
             e.slot = -1;
@@ -545,7 +551,7 @@ void allSortedDistances() {
 void computeEdgeIndices(){
     edgeIndices.resize(noOfPairs);
     #pragma omp parallel for
-    for (index k=0; k < noOfPairs; k++){
+    for (phat::index k=0; k < noOfPairs; k++){
         edgeIndices[pairIndex(edges[k].points.first, edges[k].points.second)] = (int32_t)k;
     }
 }
@@ -565,7 +571,7 @@ std::vector<std::vector<uint16_t>> sortedDistancesFromEachPoint() {
 ////        Slots and coface loops       ////
 ////////////////////////////////////////////
 
-int32_t newSlot(index e, bool isBar, double cover){
+int32_t newSlot(phat::index e, bool isBar, double cover){
     const int32_t s = (int32_t)deathTimes.size();
     edges[e].slot = s;
     deathTimes.push_back(-1);
@@ -577,21 +583,21 @@ int32_t newSlot(index e, bool isBar, double cover){
     lastReported.push_back(std::numeric_limits<double>::quiet_NaN());
     slotDirty.push_back(0);
     if(isBar){ slotDirty[s] = 1; dirtySlots.push_back(s); }
-    const index p = edges[e].points.first;
+    const phat::index p = edges[e].points.first;
     slotPos.push_back((int32_t)ownedSlots[p].size());
     ownedSlots[p].push_back({(int32_t)edges[e].points.second, s, len, cover});
     ownedMax[p] = std::max(ownedMax[p], std::max(len, cover));
     return s;
 }
-inline double coverOf(index e){ return edges[e].slot < 0 ? -INFINITY : slotCover[edges[e].slot]; }
+inline double coverOf(phat::index e){ return edges[e].slot < 0 ? -INFINITY : slotCover[edges[e].slot]; }
 // Sets the cover of slot s (and its copy in ownedSlots).
 inline void putCover(int32_t s, double cover){
     slotCover[s] = cover;
-    const index p = edges[slotEdge[s]].points.first;
+    const phat::index p = edges[slotEdge[s]].points.first;
     ownedSlots[p][slotPos[s]].cov = cover;
     ownedMax[p] = std::max(ownedMax[p], cover);
 }
-void setCover(index e, double cover){
+void setCover(phat::index e, double cover){
     if(edges[e].slot < 0) newSlot(e, false, cover);
     else putCover(edges[e].slot, std::max(slotCover[edges[e].slot], cover));
 }
@@ -603,7 +609,7 @@ long long noOfWitnessSkipped = 0, noOfSkipped = 0, noOfReduced = 0, noOfLoops = 
           noOfNewlyCrowded = 0,
           noOfNewCofaces = 0;
 
-// What the --scc export needs (see writeScc): the triangles whose reduction changed something (a new pivot or a
+// What the scc2020 export needs (see writeScc): the triangles whose reduction changed something (a new pivot or a
 // swap of deaths), the edges that were ever in the spanning tree, and the witnesses of removed tree edges that are
 // crowded when they leave the tree. Everything else is recomputed at the end.
 bool exportScc = false;
@@ -611,7 +617,7 @@ struct TriRec { uint16_t a, b, c; double g; };   // vertices a < b < c (insertio
 std::vector<TriRec> changedTris;
 std::vector<int32_t> everTree;
 std::vector<std::pair<int32_t, int32_t>> removedWitness;   // (edge, witness)
-void recordTriangle(index x, index y, index z, double g){
+void recordTriangle(phat::index x, phat::index y, phat::index z, double g){
     if(x > y) std::swap(x, y);
     if(y > z) std::swap(y, z);
     if(x > y) std::swap(x, y);
@@ -624,7 +630,7 @@ void recordTriangle(index x, index y, index z, double g){
 // of grade <= that value (and > lo) was reduced or skipped by the tetrahedron rule, which is what step 6 of
 // insertPoint needs. The cover can be larger (infinity when the loop ran through all points): cofaces above the
 // threshold are skipped because they do not matter for i, but they may matter for their other edges.
-double runLoop(index i, double lo){
+double runLoop(phat::index i, double lo){
     edge& edg = edges[i];
     double pq = edg.distance();
     bitColumnSingleEdge.add_index(i);
@@ -638,8 +644,8 @@ double runLoop(index i, double lo){
         return -INFINITY;
     }
     noOfLoops++;
-    const index pIndex = edg.points.first;
-    const index qIndex = edg.points.second;
+    const phat::index pIndex = edg.points.first;
+    const phat::index qIndex = edg.points.second;
     column columnSingleEdge = {};
     bitColumnSingleEdge.get_col_and_clear(columnSingleEdge);
     double threshold = threshForZeroingOut(i);
@@ -649,9 +655,9 @@ double runLoop(index i, double lo){
     const uint16_t mPQ = witnessOf[pIndex*noOfPoints + qIndex];
     const double pmPQ = mPQ == NO_WITNESS ? 0 : sqDist(pIndex, mPQ), qmPQ = mPQ == NO_WITNESS ? 0 : sqDist(qIndex, mPQ);
     const std::vector<uint16_t>& nborsP = nborsSortedByDist[pIndex];
-    index j = 0;
-    for(; j < (index)nborsP.size(); j++){
-        const index rIndex = nborsP[j];
+    phat::index j = 0;
+    for(; j < (phat::index)nborsP.size(); j++){
+        const phat::index rIndex = nborsP[j];
         if(rIndex == qIndex || rIndex >= present){
             continue;
         }
@@ -732,8 +738,8 @@ double runLoop(index i, double lo){
             }
             noOfReduced++;
         }
-        index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
-        index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
+        phat::index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
+        phat::index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
         bitColumnpqr.add_index(prIndex);
         bitColumnpqr.add_index(qrIndex);
         bitColumnpqr.add_col(columnSingleEdge);
@@ -757,14 +763,14 @@ double runLoop(index i, double lo){
 }
 
 // Reduces the boundary of the triangle with edges e1, e2, e3 at the given grade.
-void reduceTriangle(index e1, index e2, index e3, double grade){
+void reduceTriangle(phat::index e1, phat::index e2, phat::index e3, double grade){
     bitColumnpqr.add_index(e1);
     bitColumnpqr.add_index(e2);
     bitColumnpqr.add_index(e3);
     const double g = grade;
     if(reduceUnc(&bitColumnpqr, grade, false) && exportScc){
-        const index a = edges[e1].points.first, b = edges[e1].points.second;
-        const index c = (edges[e2].points.first == a || edges[e2].points.first == b) ? edges[e2].points.second
+        const phat::index a = edges[e1].points.first, b = edges[e1].points.second;
+        const phat::index c = (edges[e2].points.first == a || edges[e2].points.first == b) ? edges[e2].points.second
                                                                                      : edges[e2].points.first;
         recordTriangle(a, b, c, g);
     }
@@ -907,10 +913,10 @@ void insertPoint(int32_t v){
     //    from there).
     for(const NewCoface& c : newCofaces){
         const int32_t s = c.s, e = slotEdge[s];
-        const index a = edges[e].points.first, b = edges[e].points.second;
+        const phat::index a = edges[e].points.first, b = edges[e].points.second;
         if(c.g <= handledV[a] || c.g <= handledV[b]) continue;
-        const index ea = edgeIndices[pairIndex(a, v)];
-        const index eb = edgeIndices[pairIndex(b, v)];
+        const phat::index ea = edgeIndices[pairIndex(a, v)];
+        const phat::index eb = edgeIndices[pairIndex(b, v)];
         const double z = threshForZeroingOut(e);
         if(z < slotCover[s]) putCover(s, z);
         if(c.g > slotCover[s]) continue;
@@ -924,7 +930,7 @@ void insertPoint(int32_t v){
     for(size_t t = 0; t < removed.size(); t++){
         const int32_t r = removed[t];
         double Zr = threshForZeroingOut(r);
-        for(index e = r + 1; e < noOfPairs; e++){
+        for(phat::index e = r + 1; e < noOfPairs; e++){
             edge& E = edges[e];
             const double len = E.distance();
             if(!(len < Zr)) break;
@@ -1015,11 +1021,11 @@ inline void putInt(std::string& buf, int64_t x){
 //     and alive bar edges, which is determined by its bar-edge coefficients.
 // Skipped triangles and reductions that changed nothing are not needed: no stored relation uses them.
 // mpfree turns the file into a minimal presentation.
-void writeScc(const std::string& fileName, const std::vector<double>& f){
+void writeScc(std::ostream& out, const std::vector<double>& f){
     const auto start = std::chrono::steady_clock::now();
     std::vector<uint8_t> inS(noOfPairs, 0);
     std::vector<int32_t> todo;
-    auto add = [&](index e){ if(!inS[e]){ inS[e] = 1; todo.push_back((int32_t)e); } };
+    auto add = [&](phat::index e){ if(!inS[e]){ inS[e] = 1; todo.push_back((int32_t)e); } };
     std::sort(everTree.begin(), everTree.end());
     everTree.erase(std::unique(everTree.begin(), everTree.end()), everTree.end());
     std::sort(removedWitness.begin(), removedWitness.end());
@@ -1037,7 +1043,7 @@ void writeScc(const std::string& fileName, const std::vector<double>& f){
     while(!todo.empty()){
         const int32_t e = todo.back();
         todo.pop_back();
-        const index a = edges[e].points.first, b = edges[e].points.second;
+        const phat::index a = edges[e].points.first, b = edges[e].points.second;
         int32_t m = -1;
         if(std::binary_search(everTree.begin(), everTree.end(), e)){
             const auto it = std::lower_bound(removedWitness.begin(), removedWitness.end(), std::make_pair(e, (int32_t)-1));
@@ -1073,15 +1079,13 @@ void writeScc(const std::string& fileName, const std::vector<double>& f){
     changedTris.resize(nTris);
 
     std::vector<int32_t> sEdges;   // sorted by edge index
-    for(index e = 0; e < noOfPairs; e++) if(inS[e]) sEdges.push_back((int32_t)e);
+    for(phat::index e = 0; e < noOfPairs; e++) if(inS[e]) sEdges.push_back((int32_t)e);
     std::vector<uint8_t>().swap(inS);
-    auto edgePos = [&](index x, index y) -> int64_t {
+    auto edgePos = [&](phat::index x, phat::index y) -> int64_t {
         return std::lower_bound(sEdges.begin(), sEdges.end(), edgeIndices[pairIndex(x, y)]) - sEdges.begin();
     };
-    auto fOf = [&](index p){ return f[originalIndex[p]]; };
+    auto fOf = [&](phat::index p){ return f[originalIndex[p]]; };
 
-    std::ofstream out(fileName, std::ios::binary);
-    if(!out.is_open()){ std::cerr << "Error: could not open '" << fileName << "' for writing\n"; return; }
     std::string buf;
     auto flushIfFull = [&](){ if(buf.size() > (1u << 20)){ out.write(buf.data(), (std::streamsize)buf.size()); buf.clear(); } };
     buf += "scc2020\n2\n";
@@ -1098,7 +1102,7 @@ void writeScc(const std::string& fileName, const std::vector<double>& f){
         flushIfFull();
     }
     for(int32_t e : sEdges){
-        const index a = edges[e].points.first, b = edges[e].points.second;
+        const phat::index a = edges[e].points.first, b = edges[e].points.second;
         putNum(buf, std::max(fOf(a), fOf(b))); buf += ' ';
         putNum(buf, edges[e].distance()); buf += " ; ";
         putInt(buf, std::min(originalIndex[a], originalIndex[b])); buf += ' ';
@@ -1110,6 +1114,8 @@ void writeScc(const std::string& fileName, const std::vector<double>& f){
         flushIfFull();
     }
     out.write(buf.data(), (std::streamsize)buf.size());
+    out.flush();
+    if(!out) std::cerr << "Error: writing the scc2020 output failed\n";
     std::cerr << "scc export: " << noOfPoints << " vertices, " << sEdges.size() << " edges (" << everTree.size()
               << " ever in the spanning tree, " << nBars << " bar edges), " << changedTris.size() << " triangles (from "
               << nChangedRecords << " reductions that changed something and " << nWitnessRecords
@@ -1120,7 +1126,8 @@ void writeScc(const std::string& fileName, const std::vector<double>& f){
 
 void usage(const char* prog){
     std::cerr << "Usage: " << prog << " [options] <input> [output]\n"
-              << "  H1 Čech barcodes of all codensity slices {p : f(p) <= t} of a point cloud.\n"
+              << "  H1 of the codensity x Čech bifiltration of a point cloud: a small sub-bifiltration with the same H1,\n"
+              << "  in scc2020 format (input for mpfree), and optionally the H1 barcodes of all codensity slices.\n"
               << "Codensity f (choose one; default --percentile 0.1):\n"
               << "  --percentile P    f(p) = -sum_{q != p} exp(-|p-q|^2/sigma^2), sigma = P-th percentile of the\n"
               << "                    nonzero pairwise distances (as in Alonso-Kerber-Lam-Lesnick)\n"
@@ -1128,18 +1135,21 @@ void usage(const char* prog){
               << "  --knn K           f(p) = squared distance from p to its K-th nearest neighbour\n"
               << "  --function FILE   f read from FILE, one value per line, in input order\n"
               << "Other outputs:\n"
+              << "  --history FILE    write the bar history: the H1 barcodes of all slices (see the top of\n"
+              << "                    velocech_density.cpp)\n"
               << "  --codensity FILE  write 'index codensity rank' for every input point\n"
               << "  --maps FILE       write the vertical-map corrections between consecutive slices\n"
-              << "  --scc FILE        write a small sub-bifiltration with the same H1, in scc2020 format (for mpfree)\n"
+              << "  --no-scc          do not record or write the scc2020 output\n"
               << "input: as for velocech (ascii: the dimension on the first line, then one point per line).\n"
-              << "output: the bar history (see the top of velocech_density.cpp); standard output if omitted.\n";
+              << "output: the sub-bifiltration in scc2020 format; standard output if omitted.\n";
     std::exit(1);
 }
 
 int main(int argc, char** argv) {
-    std::string inputFile, outputFile, functionFile, codensityFile, mapsFile, sccFile;
+    std::string inputFile, outputFile, functionFile, codensityFile, mapsFile, historyFile;
     double percentile = 0.1, sigma = -1;
     int knn = -1;
+    bool noScc = false;
     std::vector<std::string> positional;
     for(int i = 1; i < argc; i++){
         const std::string a = argv[i];
@@ -1151,13 +1161,32 @@ int main(int argc, char** argv) {
         else if(a == "--function") functionFile = next();
         else if(a == "--codensity") codensityFile = next();
         else if(a == "--maps") mapsFile = next();
-        else if(a == "--scc") sccFile = next();
+        else if(a == "--history") historyFile = next();
+        else if(a == "--no-scc") noScc = true;
         else if(a.size() > 1 && a[0] == '-'){ std::cerr << "Unknown option " << a << "\n"; usage(argv[0]); }
         else positional.push_back(a);
     }
     if(positional.empty() || positional.size() > 2) usage(argv[0]);
     inputFile = positional[0];
     if(positional.size() == 2) outputFile = positional[1];
+    if(noScc && !outputFile.empty()){ std::cerr << "Error: --no-scc, but an output file for the scc2020 output was given\n"; return 1; }
+
+    // Open the outputs now, so that a bad path fails before the computation rather than after it.
+    std::ofstream sccFileStream, historyFileStream;
+    if(!noScc && !outputFile.empty()){
+        sccFileStream.open(outputFile, std::ios::binary);
+        if(!sccFileStream.is_open()){ std::cerr << "Error: could not open '" << outputFile << "' for writing\n"; return 1; }
+    }
+#ifdef _WIN32
+    if(!noScc && outputFile.empty()) _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    std::ostream& sccOut = outputFile.empty() ? std::cout : sccFileStream;
+    if(!historyFile.empty()){
+        historyFileStream.open(historyFile);
+        if(!historyFileStream.is_open()){ std::cerr << "Error: could not open '" << historyFile << "' for writing\n"; return 1; }
+    }
+    std::ostream nullStream(nullptr);   // writes to it do nothing
+    std::ostream& out = historyFile.empty() ? nullStream : historyFileStream;
 
     std::vector<std::vector<double>> pointCloud;
     if(!load_ascii(inputFile, pointCloud, dim)) return 1;
@@ -1166,7 +1195,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     noOfPoints = (int32_t)pointCloud.size();
-    noOfPairs = (index)noOfPoints*(noOfPoints-1)/2;
+    noOfPairs = (phat::index)noOfPoints*(noOfPoints-1)/2;
     if(knn >= 0 && (knn < 1 || knn >= noOfPoints)){ std::cerr << "Error: --knn needs 1 <= K < number of points\n"; return 1; }
     std::cerr << noOfPoints << " points in dimension " << dim << "\n";
     auto start = std::chrono::steady_clock::now();
@@ -1193,13 +1222,13 @@ int main(int argc, char** argv) {
         double sigma2;
         if(sigma > 0) sigma2 = sigma*sigma;
         else{
-            index z = 0;
+            phat::index z = 0;
             while(z < noOfPairs && sortKey(edges[z]) == 0) z++;
             if(z == noOfPairs){ std::cerr << "Error: all points coincide\n"; return 1; }
-            const index pos = z + (index)std::llround(percentile/100.0*(double)(noOfPairs - 1 - z));
+            const phat::index pos = z + (phat::index)std::llround(percentile/100.0*(double)(noOfPairs - 1 - z));
             sigma2 = sortKey(edges[std::min(pos, noOfPairs - 1)]);
         }
-        for(index e = 0; e < noOfPairs; e++){
+        for(phat::index e = 0; e < noOfPairs; e++){
             const double w = std::exp(-sortKey(edges[e])/sigma2);
             f[edges[e].points.first] -= w;
             f[edges[e].points.second] -= w;
@@ -1220,12 +1249,12 @@ int main(int argc, char** argv) {
     if(dim >= 16 && (double)noOfPoints*noOfPoints*sizeof(double) <= 1.5e9){
         distMatrix.resize((size_t)noOfPoints*noOfPoints);
         #pragma omp parallel for schedule(dynamic, 16)
-        for(index a = 0; a < noOfPoints; a++)
-            for(index b = 0; b < noOfPoints; b++) distMatrix[a*noOfPoints + b] = a == b ? 0.0 : sqDistCoords(a, b);
+        for(phat::index a = 0; a < noOfPoints; a++)
+            for(phat::index b = 0; b < noOfPoints; b++) distMatrix[a*noOfPoints + b] = a == b ? 0.0 : sqDistCoords(a, b);
         distStride = noOfPoints;
     }
     #pragma omp parallel for
-    for(index e = 0; e < noOfPairs; e++){
+    for(phat::index e = 0; e < noOfPairs; e++){
         const uint16_t a = (uint16_t)rank[edges[e].points.first], b = (uint16_t)rank[edges[e].points.second];
         edges[e].points = {std::min(a, b), std::max(a, b)};
         edges[e].edgeInfo1 = ABSENT;
@@ -1243,7 +1272,7 @@ int main(int argc, char** argv) {
     // MST of the whole cloud (Kruskal in the edge order).
     ufParent.resize(noOfPoints);
     std::iota(ufParent.begin(), ufParent.end(), 0);
-    for(index e = 0; e < noOfPairs && (int32_t)fullTree.size() < noOfPoints - 1; e++){
+    for(phat::index e = 0; e < noOfPairs && (int32_t)fullTree.size() < noOfPoints - 1; e++){
         const int32_t x = ufFind(edges[e].points.first), y = ufFind(edges[e].points.second);
         if(x != y){ ufParent[x] = y; fullTree.push_back((int32_t)e); }
     }
@@ -1260,12 +1289,6 @@ int main(int argc, char** argv) {
     std::cerr << "Time for distances and codensity: "
               << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " seconds\n";
 
-    std::ofstream file;
-    if(!outputFile.empty()){
-        file.open(outputFile);
-        if(!file.is_open()){ std::cerr << "Error: could not open '" << outputFile << "' for writing\n"; return 1; }
-    }
-    std::ostream& out = outputFile.empty() ? std::cout : file;
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
     out << "# velocech_density bar history. Codensity: " << fDescription << "\n";
     out << "# slice <j> t <codensity> points <n>, then lines <birth^2> <death^2> <a> <b> for bars that are new or changed\n";
@@ -1277,7 +1300,7 @@ int main(int argc, char** argv) {
         mapsOut << "# each listed old bar edge e maps to e + r (all other old bar edges map to themselves).\n";
     }
 
-    exportScc = !sccFile.empty();
+    exportScc = !noScc;
     auto start2 = std::chrono::steady_clock::now();
     for(int32_t v = 0; v < noOfPoints; v++){
         insertPoint(v);
@@ -1294,6 +1317,6 @@ int main(int argc, char** argv) {
               << " + " << noOfNewCofaces << " new cofaces of old edges, skipped: " << noOfSkipped << " ("
               << noOfWitnessSkipped << " by the witness skip)\n";
     if(passengerAnomalies) std::cerr << "WARNING: " << passengerAnomalies << " passenger anomalies (please report)\n";
-    if(exportScc) writeScc(sccFile, f);
+    if(exportScc) writeScc(sccOut, f);
     return 0;
 }

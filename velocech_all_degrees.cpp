@@ -44,7 +44,7 @@ std::vector<int32_t> edgeIndices;                          // edgeIndices[pairIn
 
 int dim;
 int32_t noOfPoints;
-index noOfPairs;
+phat::index noOfPairs;
 std::vector<double> coords;  // flat copy of pointCloud: point a is coords[a*dim .. a*dim+dim-1]
 std::vector<double> distMat; // all squared distances, if noOfPoints <= maxPointsForDistMatrix (higher degrees need many)
 const int32_t maxPointsForDistMatrix = 4096;
@@ -62,7 +62,7 @@ const int32_t maxPointsForDistMatrix = 4096;
     }
     return (s0 + s1) + (s2 + s3);
 }
-inline double sqDistCompute(index a, index b){
+inline double sqDistCompute(phat::index a, phat::index b){
     const double* x = &coords[a*dim];
     const double* y = &coords[b*dim];
     if(dim >= 8) return sqDistLong(x, y);
@@ -74,13 +74,13 @@ inline double sqDistCompute(index a, index b){
     return s;
 }
 // Symmetric bit for bit: (x-y)^2 == (y-x)^2 in floating point.
-inline double sqDist(index a, index b){
+inline double sqDist(phat::index a, phat::index b){
     if(!distMat.empty()) return distMat[a*noOfPoints + b];
     return sqDistCompute(a, b);
 }
 
 // position of the pair {a, b} (a != b) in the list of all pairs i<j, ordered by i and then j
-inline index pairIndex(index a, index b){
+inline phat::index pairIndex(phat::index a, phat::index b){
     if(a > b) std::swap(a, b);
     return a*noOfPoints - a*(a+1)/2 + (b - a - 1);
 }
@@ -106,7 +106,7 @@ inline Code triCode(int a, int b, int c){
 }
 
 bit_tree_column tempCol;
-index H1pivotcounter = 0;
+phat::index H1pivotcounter = 0;
 
 std::vector<edge> edges;
 // Death times are only stored for edges that can die: the uncrowded edges that create an H1 class.
@@ -195,9 +195,9 @@ class edge
             }
         }
         //returns true iff edge i is uncrowded
-        bool computemu(index pIndex, index qIndex){
+        bool computemu(phat::index pIndex, phat::index qIndex){
             const double distance = sqDist(pIndex, qIndex);
-            for (index m : nborsSortedByDist[pIndex]){
+            for (phat::index m : nborsSortedByDist[pIndex]){
                 if (m == qIndex) {
                     edgeInfo1 = -3;
                     edgeInfo2 = 0;   // must not be -1 for uncrowded edges (see simplifyCrowded)
@@ -255,7 +255,7 @@ void exhaust(column& col, double d){
     exhCol.add_col(col);
     column kept;
     while(!exhCol.is_empty()){
-        const index m = exhCol.get_max_index();
+        const phat::index m = exhCol.get_max_index();
         exhCol.add_index(m);   // remove m
         edge& em = edges[m];
         if(em.edgeInfo1 >= -1 && em.deathTime() <= d){
@@ -282,7 +282,7 @@ static_assert(sizeof(edge) == 16, "edge should be 16 bytes");
 bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColumns, Code& label){
     bool returnVal = false;
     while(!bitCol->is_empty()){
-        index m = bitCol->get_max_index();
+        phat::index m = bitCol->get_max_index();
         if(edges[m].edgeInfo1 >= -1 && edges[m].deathTime() <= deathT){
             bitCol->add_index(m);
             edges[m].simplifyCrowded();
@@ -385,12 +385,12 @@ bool reduceUnc(bit_tree_column* bitCol, double& deathT, bool doNotTouchOtherColu
     return true;
 }
 
-double threshForZeroingOut(index i){
+double threshForZeroingOut(phat::index i){
     double thresh = -INFINITY;
     tempCol.clear();
     tempCol.add_index(i);
     while(!tempCol.is_empty()){
-        index m = tempCol.get_max_index();
+        phat::index m = tempCol.get_max_index();
         if(edges[m].edgeInfo1 >= -1){
             tempCol.add_index(m);
             if(edges[m].edgeInfo1 >= 0){
@@ -448,9 +448,9 @@ inline double sortKey(const edge& e){
 void allSortedDistances() {
     edges.resize(noOfPairs);
     #pragma omp parallel for schedule(dynamic, 16)
-    for (index i=0; i < noOfPoints; i++){
-        index ijCounter = i*noOfPoints - i*(i+1)/2;
-        for (index j=i+1; j < noOfPoints; j++){
+    for (phat::index i=0; i < noOfPoints; i++){
+        phat::index ijCounter = i*noOfPoints - i*(i+1)/2;
+        for (phat::index j=i+1; j < noOfPoints; j++){
             edge& e = edges[ijCounter];
             const double d = sqDist(i, j);
             setSortKey(e, d);
@@ -467,7 +467,7 @@ void allSortedDistances() {
     #endif
     edgeIndices.resize(noOfPairs);
     #pragma omp parallel for
-    for (index k=0; k < noOfPairs; k++){
+    for (phat::index k=0; k < noOfPairs; k++){
         edgeIndices[pairIndex(edges[k].points.first, edges[k].points.second)] = (int32_t)k;
     }
 }
@@ -486,8 +486,8 @@ std::vector<std::vector<uint16_t>> sortedDistancesFromEachPoint() {
 // Degree 0 (velocech.cpp's H0 loop). Also computes mu for every edge, which degree 1 needs.
 // h0Deaths: the squared lengths of the edges that kill an H0 class. negativeEdges: the codes of those edges.
 void H0(std::vector<double>& h0Deaths, std::vector<Code>& negativeEdges){
-    std::vector<std::pair<index, index>> columnsH0(noOfPoints, std::pair{-1, -1});
-    for(index k=0; k < noOfPairs; k++){
+    std::vector<std::pair<phat::index, phat::index>> columnsH0(noOfPoints, std::pair{-1, -1});
+    for(phat::index k=0; k < noOfPairs; k++){
         edge& edg = edges[k];
         const auto [p, q] = edg.points;
         if(!edg.computemu(p,q)){
@@ -530,7 +530,7 @@ std::vector<std::pair<double, double>> H1velocech(std::vector<Code>& killers){
     bitColumnpqr.init(noOfPairs);
     struct Cand { int32_t c; double g, pc, qc; };
     std::vector<Cand> zeroCofaces;
-    index i = -1;
+    phat::index i = -1;
     for(edge& edg : edges){
         i++;
         double pq = edg.distance();
@@ -541,16 +541,16 @@ std::vector<std::pair<double, double>> H1velocech(std::vector<Code>& killers){
             edg.edgeInfo2 = -1;
             continue;
         }
-        const index pIndex = edg.points.first;
-        const index qIndex = edg.points.second;
+        const phat::index pIndex = edg.points.first;
+        const phat::index qIndex = edg.points.second;
         column columnSingleEdge = {};
         bitColumnSingleEdge.get_col_and_clear(columnSingleEdge);
         double threshold = threshForZeroingOut(i);
         double diamThreshold = 0;
         zeroCofaces.clear();
         const std::vector<uint16_t>& nborsP = nborsSortedByDist[pIndex];
-        for(index j=0; j < (index)nborsP.size(); j++){
-            const index rIndex = nborsP[j];
+        for(phat::index j=0; j < (phat::index)nborsP.size(); j++){
+            const phat::index rIndex = nborsP[j];
             if(rIndex == qIndex){
                 continue;
             }
@@ -594,8 +594,8 @@ std::vector<std::pair<double, double>> H1velocech(std::vector<Code>& killers){
                 }
                 noOfReduced++;
             }
-            index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
-            index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
+            phat::index prIndex = edgeIndices[pairIndex(pIndex, rIndex)];
+            phat::index qrIndex = edgeIndices[pairIndex(qIndex, rIndex)];
             bitColumnpqr.add_index(prIndex);
             bitColumnpqr.add_index(qrIndex);
             bitColumnpqr.add_col(columnSingleEdge);
@@ -612,7 +612,7 @@ std::vector<std::pair<double, double>> H1velocech(std::vector<Code>& killers){
             }
         }
     }
-    for(index s=0; s < H1pivotcounter; s++){
+    for(phat::index s=0; s < H1pivotcounter; s++){
         barcode[s] = {edges[slotEdge[s]].distance(), deathTimes[s]};
         if(deathTimes[s] >= 0) killers.push_back(killerOfSlot[s]);
     }
@@ -859,7 +859,7 @@ public:
         std::vector<int> W;
         int chosen[MAXV];
         posInW.assign(noOfPoints, -1);
-        for(index e = 0; e < noOfPairs; e++){
+        for(phat::index e = 0; e < noOfPairs; e++){
             curEdge = e;
             const int p = edges[e].points.first, q = edges[e].points.second;
             curP = p; curQ = q;
@@ -905,7 +905,7 @@ private:
     // For a dead row: its column (sum of the boundary of the killer and earlier columns), without the pivot,
     // exhaustively reduced at the death time: only rows that are alive or die later. death INFINITY: alive.
     std::vector<Row> rows;
-    index curEdge = 0;                  // position of the longest edge of the rows being processed
+    phat::index curEdge = 0;                  // position of the longest edge of the rows being processed
     int curP = -1, curQ = -1;           // that edge
     // The rows of a batch are pq ∪ (a (k-1)-subset of W), enumerated in lexicographic order of the positions in W
     // of the subset. posInW: position in W (-1 if not in W); curPos: the positions for the current row.
@@ -954,11 +954,11 @@ private:
 
     // rows have 2..MAXV-1 vertices (checked in the constructor); lets the compiler bound the local arrays
     void assumeM() const { if(m < 2 || m > MAXV - 1) __builtin_unreachable(); }
-    index longestEdgePos(const int* v) const {
+    phat::index longestEdgePos(const int* v) const {
         assumeM();
-        index best = -1;
+        phat::index best = -1;
         for(int i = 0; i < m; i++) for(int j = i + 1; j < m; j++)
-            best = std::max<index>(best, edgeIndices[pairIndex(v[i], v[j])]);
+            best = std::max<phat::index>(best, edgeIndices[pairIndex(v[i], v[j])]);
         return best;
     }
     // Rows are processed in batches by longest edge, and within a batch in the order of enumerate.
@@ -967,7 +967,7 @@ private:
         assumeM();
         int v[MAXV];
         unpackCode(c, m, v);
-        const index l = longestEdgePos(v);
+        const phat::index l = longestEdgePos(v);
         if(l != curEdge) return l < curEdge ? -1 : 1;
         int pos[MAXV], n2 = 0;
         for(int i = 0; i < m; i++){
@@ -1354,7 +1354,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     noOfPoints = (int32_t)pointCloud.size();
-    noOfPairs = (index)noOfPoints*(noOfPoints-1)/2;
+    noOfPairs = (phat::index)noOfPoints*(noOfPoints-1)/2;
     if(maxDim > MAXDEGREE){
         std::cerr << "Degrees above " << MAXDEGREE << " are not supported; computing up to " << MAXDEGREE << "\n";
         maxDim = MAXDEGREE;
@@ -1373,7 +1373,7 @@ int main(int argc, char** argv) {
     if(maxDim >= 2 && noOfPoints <= maxPointsForDistMatrix){
         std::vector<double> mat((size_t)noOfPoints*noOfPoints);
         #pragma omp parallel for schedule(dynamic, 16)
-        for(index a = 0; a < noOfPoints; a++) for(index b = 0; b < noOfPoints; b++) mat[a*noOfPoints + b] = sqDistCompute(a, b);
+        for(phat::index a = 0; a < noOfPoints; a++) for(phat::index b = 0; b < noOfPoints; b++) mat[a*noOfPoints + b] = sqDistCompute(a, b);
         distMat.swap(mat);
     }
     allSortedDistances();

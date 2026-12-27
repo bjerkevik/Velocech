@@ -5,7 +5,7 @@ Computes the H1 persistence barcode of the Čech filtration of a finite point cl
 The repository contains four programs:
 
 - `velocech` computes this barcode for the whole point cloud.
-- `velocech_density` computes it for every codensity slice of the point cloud: for each value t of a codensity function (low values = dense), the barcode of the points whose codensity is at most t. These are the barcodes along the horizontal lines of the two-parameter persistence module (codensity × Čech diameter). Instead of running velocech once per slice, it inserts the points one at a time, in order of increasing codensity, and updates velocech's computation.
+- `velocech_density` computes the two-parameter persistence module H1 of the codensity × Čech bifiltration, as a small chain complex that mpfree turns into a minimal presentation. It can also write the barcode of every codensity slice: for each value t of a codensity function (low values = dense), the barcode of the points whose codensity is at most t. Instead of running velocech once per slice, it inserts the points one at a time, in order of increasing codensity, and updates velocech's computation.
 - `velocech_all_degrees` computes the barcodes in all degrees 0, 1, ..., K. Degrees 0 and 1 use velocech's code, and degrees 2 and higher use the same algorithm, generalized to higher-dimensional simplices.
 - `velocech_p` computes velocech's barcode with coefficients in Z/p, for a prime p, instead of Z/2.
 
@@ -68,15 +68,47 @@ velocech_density [options] <input_file> [output_file]
 
 There is one slice for each distinct value t of f: the points p with f(p) ≤ t. Points with the same value enter together.
 
-**Output:** the barcodes of all slices, as a bar history. Lines starting with `#` are comments. Each slice starts with a line
+**Output:** a sub-bifiltration of the codensity × Čech bifiltration with the same H1, in scc2020 format. It has all the vertices but only a few of the edges and triangles, and every simplex is at its own bigrade: the largest codensity of its vertices, and its squared Čech diameter. [mpfree](https://bitbucket.org/mkerber/mpfree) turns it into a minimal presentation of the two-parameter module: `mpfree output.scc presentation.scc`. mpfree prints a warning that the grades of the vertices are ignored; they do not matter for H1. On the test clouds, the barcodes of the minimal presentation matched those of the bar history (below) in every slice that was checked. If no output file is given, the output is written to standard output.
+
+The format is
+
+```
+scc2020
+2
+<number of triangles> <number of edges> <number of vertices>
+<codensity> <squared diameter> ; <e1> <e2> <e3>      one line per triangle: the positions of its edges in the edge block
+<codensity> <squared diameter> ; <a> <b>             one line per edge: its endpoints (0-based indices in the input)
+<codensity> 0 ;                                      one line per vertex, in input order
+```
+
+Numbers are written in the shortest form that reads back as the same double. For the example above, with the default codensity:
+
+```
+scc2020
+2
+2 5 4
+-0.7451123745570531 1.7529305115824603 ; 0 3 4
+-0.7432477784301602 1.7514194717305118 ; 1 2 4
+-0.7451123745570531 0.9125000000000001 ; 2 3
+-0.7432477784301602 1.0025 ; 0 1
+-0.7432477784301602 1.01 ; 0 2
+-0.7451123745570531 1.105 ; 1 3
+-0.7843314552512424 1.7125 ; 1 2
+-0.7432477784301602 0 ;
+-0.7843314552512424 0 ;
+-0.851570973573175 0 ;
+-0.7451123745570531 0 ;
+```
+
+**Bar history (`--history FILE`):** the barcodes of all slices. Lines starting with `#` are comments. Each slice starts with a line
 
 ```
 slice <j> t <codensity value> points <number of points in the slice>
 ```
 
-followed by one line `birth death a b` for every bar that is new, or whose death has changed, since the previous slice. Birth and death are squared diameters, as in velocech's output. `a` and `b` are the endpoints (0-based indices in the input) of the edge that carries the bar. The barcode of slice j consists of the last line for each edge at or before slice j, leaving out the lines with death equal to birth: those are bars that have become zero-length because a new point landed in the diametral ball of their edge. The barcode of each slice is exactly what velocech outputs for the points of that slice. If no output file is given, the history is written to standard output.
+followed by one line `birth death a b` for every bar that is new, or whose death has changed, since the previous slice. Birth and death are squared diameters, as in velocech's output. `a` and `b` are the endpoints (0-based indices in the input) of the edge that carries the bar. The barcode of slice j consists of the last line for each edge at or before slice j, leaving out the lines with death equal to birth: those are bars that have become zero-length because a new point landed in the diametral ball of their edge. The barcode of each slice is exactly what velocech outputs for the points of that slice.
 
-For the example above, with the default codensity:
+For the example above:
 
 ```
 # velocech_density bar history. Codensity: -sum_q exp(-|p-q|^2/sigma^2), sigma^2 = 0.91250000000000009
@@ -119,7 +151,7 @@ barcodes = [sorted(bar for bar in s.values() if bar[1] != bar[0]) for s in slice
   ```
 
   Here `<slice>` is the new slice, Z_r is the squared diameter at which the class of r dies in the new slice, and e1, ..., em are the old bar edges that map to e + r. Only edges with |e|² < Z_r are listed; for the others the correction is zero. When several points have the same codensity, the map between the two slices is the composition of these maps, in the order of the lines. This generator basis is not a barcode basis: when a bar dies, its class becomes a combination of older classes, not zero, so matrices between barcodes need an extra change of basis. For the example above, the line `map 3 0 1 3 1.105 1.7529305115824603 1 2 1` says that inserting point 0 removed the tree edge between points 1 and 3, and the bar edge between points 2 and 1 now maps to (2, 1) + (1, 3).
-- `--scc FILE`: a sub-bifiltration of the codensity × Čech bifiltration with the same H1, in scc2020 format. It has all the vertices but only a few of the edges and triangles. [mpfree](https://bitbucket.org/mkerber/mpfree) turns it into a minimal presentation of the two-parameter module: `mpfree FILE presentation.scc`. mpfree prints a warning that the grades of the vertices are ignored; they do not matter for H1. On the test clouds, the barcodes of the minimal presentation matched those of `velocech_density` in every slice that was checked.
+- `--no-scc`: do not record or write the scc2020 output, for runs that only need the other outputs. Recording it takes some memory and time: on 2000 points on a 19-sphere in ℝ²⁰, writing it took 7 seconds on top of a 55-second run.
 
 Timing information and counts (coface loops, reduced and skipped triangles) are written to standard error.
 
@@ -172,7 +204,7 @@ For most point clouds the barcode does not depend on p. It does when the homolog
 
 ## Limits
 
-- velocech: at most 65,536 points. Memory grows quadratically with the number of points: about 25 bytes per pair of points. That is about 1.2 GB for 10,000 points and about 54 GB for 65,536 points.
+- velocech: at most 65,536 points. Memory grows quadratically with the number of points: about 25 bytes per pair of points. That is about 1.2 GB for 10,000 points and about 54 GB for 65,536 points. In dimension 16 and higher, it also stores all pairwise distances (8 bytes per ordered pair of points) if they take at most 1.5 GB.
 - velocech_density: at most 65,535 points. Memory is about 45–50 bytes per pair of points in the tests, for example 360 MB for 4000 points in ℝ³; extrapolated, about 2.3 GB for 10,000 points. Clouds with very many bars need more: 290 MB for 2000 points on a 19-sphere in ℝ²⁰, which has about a million bars. In dimension 16 and higher, it also stores all pairwise distances (8 bytes per ordered pair of points) if they take at most 1.5 GB.
 - velocech_all_degrees: at most 65,536 points and degree 6. In practice the number of k-simplices is the limit (see its running time above). The runs above used at most 220 MB.
 - velocech_p: at most 65,536 points. For p > 2, memory is about 35 bytes per pair of points, against 25 for p = 2.
